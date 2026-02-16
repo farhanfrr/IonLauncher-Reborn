@@ -31,15 +31,19 @@ class NotificationService : NotificationListenerService() {
         MediaObserver.onMediaControllersUpdated(applicationContext, controllers)
     }
 
+    private val mediaSessionService by lazy { getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager }
+
     override fun onListenerConnected() {
-        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-        msm.addOnActiveSessionsChangedListener(::activeSessionsCallback, ComponentName(BuildConfig.APPLICATION_ID, NotificationService::class.java.name))
+        mediaSessionService.addOnActiveSessionsChangedListener(
+            ::activeSessionsCallback,
+            ComponentName(BuildConfig.APPLICATION_ID, NotificationService::class.java.name)
+        )
         MediaObserver.updateMediaItem(applicationContext)
         TopNotificationProvider.update(activeNotifications, currentRanking)
     }
+
     override fun onListenerDisconnected() {
-        val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-        msm.removeOnActiveSessionsChangedListener(::activeSessionsCallback)
+        mediaSessionService.removeOnActiveSessionsChangedListener(::activeSessionsCallback)
         activeSessionsCallback(null)
         TopNotificationProvider.update(emptyArray(), currentRanking)
     }
@@ -67,70 +71,93 @@ class NotificationService : NotificationListenerService() {
         modificationType: Int
     ) = TopNotificationProvider.update(activeNotifications, currentRanking)
 
-    object MediaObserver : UpdatingResource<Array<MediaPlayerData>>() {
+    object MediaObserver : UpdatingResource<List<MediaPlayerData>>() {
 
-        private var mediaItems = emptyArray<MediaPlayerData>()
+        private val mediaItemsByPlayers = mutableMapOf<String, MediaPlayerData>()
+        private val controllerCallbacks = mutableMapOf<String, MediaControllerCallback>()
+        private val mediaItems get() = mediaItemsByPlayers.values.toList()
         override fun getResource() = mediaItems
 
         fun updateMediaItem(context: Context) {
-            if (!hasPermission(context))
-                return
-            if (!context.ionApplication.settings["media:show-card", true]) {
-                mediaItems = emptyArray()
+            if (!hasPermission(context)) {
                 return
             }
-            val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-            onMediaControllersUpdated(context, msm.getActiveSessions(ComponentName(BuildConfig.APPLICATION_ID, NotificationService::class.java.name)))
+
+            if (!context.ionApplication.settings["media:show-card", true]) {
+                clear()
+                return
+            }
+
+            val msm = context.getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
+            onMediaControllersUpdated(
+                context,
+                msm.getActiveSessions(
+                    ComponentName(BuildConfig.APPLICATION_ID, NotificationService::class.java.name)
+                )
+            )
         }
 
-        fun onMediaControllersUpdated(context: Context, controllers: MutableList<MediaController>?) {
+        fun onMediaControllersUpdated(
+            context: Context,
+            controllers: MutableList<MediaController>?
+        ) {
             if (!context.ionApplication.settings["media:show-card", true]) {
-                mediaItems = emptyArray()
+                clear()
                 return
             }
-            val old = mediaItems
-            for (item in old)
-                item.controller.unregisterCallback(item.callback)
-            if (controllers.isNullOrEmpty()) {
-                mediaItems = emptyArray()
-                if (old.isNotEmpty())
-                    update(mediaItems)
-                return
+
+            val activeControllers = controllers.orEmpty()
+
+            for (controller in activeControllers) {
+                val callback =
+                    controllerCallbacks.getOrPut(controller.packageName) {
+                        MediaControllerCallback(context, controller).apply { register() }
+                    }
+
+                controllerCallbacks[controller.packageName] = callback
+
+                callback.onMetadataChanged(controller.metadata)
             }
-            val list = ArrayList<MediaPlayerData>()
-            for (controller in controllers) {
-                val metadata = controller.metadata ?: continue
-                val item = MediaItemCreator.create(context, controller, metadata)
-                item.callback = object : MediaController.Callback() {
-                    var oldItem = item
-                    override fun onMetadataChanged(metadata: MediaMetadata?) {
-                        if (metadata == null)
-                            list.remove(oldItem)
-                        else {
-                            val newItem = MediaItemCreator.create(context, controller, metadata)
-                            newItem.callback = this
-                            if (newItem == oldItem)
-                                return
-                            val i = list.indexOf(oldItem)
-                            if (i == -1)
-                                list.add(newItem)
-                            else
-                                list[i] = newItem
-                            oldItem = newItem
-                        }
-                        mediaItems = list.toTypedArray()
-                        update(mediaItems)
-                    }
-                    override fun onPlaybackStateChanged(state: PlaybackState?) {
-                        update(mediaItems)
-                    }
+
+            val activePlayerPackages = activeControllers.map { it.packageName }.toSet()
+            val inactive = controllerCallbacks.keys - activePlayerPackages
+            inactive.forEach {
+                controllerCallbacks[it]?.unregister()
+                controllerCallbacks.remove(it)
+                mediaItemsByPlayers.remove(it)
+            }
+
+            update()
+        }
+
+        private fun clear() {
+            controllerCallbacks.values.forEach { it.unregister() }
+            controllerCallbacks.clear()
+            mediaItemsByPlayers.clear()
+        }
+
+        private fun update() =
+            update(mediaItems)
+
+        private class MediaControllerCallback(
+            private val context: Context,
+            private val controller: MediaController
+        ) : MediaController.Callback() {
+            override fun onMetadataChanged(metadata: MediaMetadata?) {
+                if (metadata != null) {
+                    val newItem = MediaItemCreator.create(context, controller, metadata)
+                    mediaItemsByPlayers[controller.packageName] = newItem
                 }
-                list.add(item)
-                controller.registerCallback(item.callback)
+
+                update()
             }
-            mediaItems = list.toTypedArray()
-            if (!old.contentEquals(mediaItems))
-                update(mediaItems)
+
+            override fun onPlaybackStateChanged(state: PlaybackState?) {
+                update()
+            }
+
+            fun register() = controller.registerCallback(this)
+            fun unregister() = controller.unregisterCallback(this)
         }
     }
 

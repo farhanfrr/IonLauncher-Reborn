@@ -33,7 +33,7 @@ class MediaView(
         val data: MediaPlayerData,
     )
 
-    private var players = emptyArray<PreparedMediaData>()
+    private var players = listOf<PreparedMediaData>()
 
     private var separation = 0f
 
@@ -43,16 +43,15 @@ class MediaView(
 
     private var fgColor = 0
 
-    fun update(players: Array<MediaPlayerData>) {
+    fun update(players: List<MediaPlayerData>) {
         if (players.isEmpty()) {
-            this.players = emptyArray()
+            this.players = emptyList()
             isVisible = false
             return
         }
         isVisible = true
         TaskRunner.submit {
-            this.players = Array(players.size) {
-                val player = players[it]
+            this.players = players.map { player ->
                 val drawable = player.cover?.let {
                     IconThemer.fromQuadImage(BitmapDrawable(it).apply {
                         setBounds(0, 0, it.width, it.height)
@@ -69,7 +68,7 @@ class MediaView(
     }
 
     fun clearData() {
-        players = emptyArray()
+        players = emptyList()
     }
 
     fun applyCustomizations(settings: Settings) {

@@ -18,8 +18,6 @@ data class MediaPlayerData(
     val color: Int,
     val textColor: Int,
 ) {
-    lateinit var callback: MediaController.Callback
-
     fun onTap(view: View) {
         val session = controller.sessionActivity
         val options = LauncherItem.createOpeningAnimation(view)
