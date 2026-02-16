@@ -1,3 +1,7 @@
 # Default ignored files
 /shelf/
 /workspace.xml
+AndroidProjectSystem.xml
+appInsightsSettings.xml
+markdown.xml
+runConfigurations.xml
